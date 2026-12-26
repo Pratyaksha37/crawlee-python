@@ -47,7 +47,7 @@ The Playwright images are also tagged with the version of the preinstalled `play
 
 How much the version of your project's `playwright` package matters depends on the image:
 
-- The single-browser images, such as `actor-python-playwright-chrome`, set the `APIFY_DEFAULT_BROWSER_PATH` environment variable, and Crawlee launches the browser from that path. The browser starts with another `playwright` version too, but Playwright is only tested with the browser builds it was released with.
+- The single-browser images, such as `actor-python-playwright-chrome`, set the `APIFY_DEFAULT_BROWSER_PATH` environment variable, and Crawlee launches the browser from that path. Chromium usually works with another `playwright` version too, though Playwright is only tested with the browser builds it was released with. The Firefox and WebKit builds are patched for one Playwright release, so with another version they can start and then hang, or time out on the page.
 - [`actor-python-playwright`](#actor-python-playwright) doesn't set it, so Playwright looks for the builds of its own version, and a different version can't find a browser to launch.
 
 ## Best practices
@@ -65,7 +65,7 @@ playwright==1.66.1
 
 :::warning Why version matching matters
 
-If the image is pinned to `3.13-1.66.1` but your dependencies install a different Playwright version, the Playwright API your code calls and the browser in the image come from different releases. With `actor-python-playwright`, launching the browser fails.
+If the image is pinned to `3.13-1.66.1` but your dependencies install a different Playwright version, the Playwright API your code calls and the browser in the image come from different releases. With `actor-python-playwright`, launching the browser fails. With the Firefox and WebKit images, the browser can start and then hang or time out.
 
 :::
 

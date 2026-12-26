@@ -28,7 +28,7 @@ QUOTE: None
 
 That's because the page uses JavaScript to fetch and render its quotes, and the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> can't execute it. It only parses the HTML the server sends, and the quotes never appear in that HTML.
 
-You can confirm this in your browser's developer tools. Open https://quotes.toscrape.com/scroll, right-click anywhere on the page, select **View Page Source** and search for `class="quote"`. You won't find any results. If you right-click again, select **Inspect** and search for the same text in the **Elements** panel, you'll find ten of them.
+You can confirm this in your browser's developer tools. Open https://quotes.toscrape.com/scroll, right-click anywhere on the page, select **View Page Source** and search for `Albert Einstein`, the author of the first quote. You won't find any results. If you right-click again, select **Inspect** and search for the same text in the **Elements** panel, you'll find it in the quotes.
 
 **View Page Source** shows the original HTML, before any JavaScript runs. That's what HTTP-based crawlers such as the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> and the <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> get. **Inspect** shows the current HTML, after the JavaScript ran. To get the quotes, you need a headless browser.
 
