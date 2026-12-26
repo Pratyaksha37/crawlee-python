@@ -6,8 +6,7 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass
-from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 UPGRADE_GUIDES: dict[int, str] = {
@@ -178,15 +177,33 @@ def _uv_workspace_root(directory: Path) -> Path | None:
             continue
         if not isinstance(workspace, dict):
             continue
-        member = directory.relative_to(parent).as_posix()
-        members = workspace.get('members', [])
-        excluded = workspace.get('exclude', [])
-        if any(fnmatch(member, str(glob)) for glob in members) and not any(
-            fnmatch(member, str(glob)) for glob in excluded
-        ):
-            return parent
-        return None
+        project = directory.resolve()
+        members = _workspace_directories(parent, workspace.get('members'))
+        excluded = _workspace_directories(parent, workspace.get('exclude'))
+        return parent if project in members and project not in excluded else None
     return None
+
+
+def _workspace_directories(root: Path, globs: Any) -> set[Path]:
+    """Return the directories that the `members` or `exclude` globs of a uv workspace match.
+
+    Like uv, the globs are expanded on disk relative to the root, so `*` doesn't match `/`, and a leading `./` or a
+    trailing `/` doesn't change the match.
+    """
+    if not isinstance(globs, list):
+        return set()
+    directories = set()
+    for glob in globs:
+        if not isinstance(glob, str):
+            continue
+        pattern = PurePosixPath(glob).as_posix()
+        if pattern == '.':
+            directories.add(root.resolve())
+            continue
+        if pattern.startswith(('/', '../')) or '/../' in pattern:
+            continue
+        directories.update(path.resolve() for path in root.glob(pattern) if path.is_dir())
+    return directories
 
 
 def _environment_directories(directory: Path) -> list[Path]:

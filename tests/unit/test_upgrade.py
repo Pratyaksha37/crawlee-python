@@ -143,30 +143,39 @@ def test_an_unreadable_specifier_is_skipped_when_another_pins_the_version(tmp_pa
         detect_project_version(tmp_path)
 
 
-_WORKSPACE_ROOT = (
-    '[project]\nname = "root"\n[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/legacy"]\n'
-)
+_ROOT_LOCK = 'version = 1\n[[package]]\nname = "crawlee"\nversion = "1.11.9"\n'
+
+
+def _workspace_root(members: str = '"packages/*"') -> str:
+    return f'[project]\nname = "root"\n[tool.uv.workspace]\nmembers = [{members}]\nexclude = ["packages/legacy"]\n'
 
 
 @pytest.mark.parametrize(
     ('dependency', 'environment'),
     [
-        pytest.param(
-            'crawlee>=0.6.0', {'uv.lock': 'version = 1\n[[package]]\nname = "crawlee"\nversion = "1.11.9"\n'}, id='lock'
-        ),
+        pytest.param('crawlee>=0.6.0', {'uv.lock': _ROOT_LOCK}, id='lock'),
         pytest.param(
             'crawlee', {'.venv/lib/python3.13/site-packages/crawlee-1.11.9.dist-info/METADATA': ''}, id='venv'
         ),
     ],
 )
+@pytest.mark.parametrize(
+    'members',
+    [
+        pytest.param('"packages/*"', id='glob'),
+        pytest.param('"./packages/*"', id='leading-dot-slash'),
+        pytest.param('"packages/*/"', id='trailing-slash'),
+        pytest.param('"packages/app"', id='exact-path'),
+    ],
+)
 def test_a_uv_workspace_member_uses_the_lockfile_and_venv_of_the_root(
-    tmp_path: Path, dependency: str, environment: dict[str, str]
+    tmp_path: Path, dependency: str, environment: dict[str, str], members: str
 ) -> None:
     """In a uv workspace, the lockfile and the virtual environment are in the workspace root."""
     _write_files(
         tmp_path,
         {
-            'pyproject.toml': _WORKSPACE_ROOT,
+            'pyproject.toml': _workspace_root(members),
             'packages/app/pyproject.toml': f'[project]\nname = "app"\ndependencies = [{dependency!r}]\n',
             **environment,
         },
@@ -178,18 +187,29 @@ def test_a_uv_workspace_member_uses_the_lockfile_and_venv_of_the_root(
     assert detected.version == '1.11.9'
 
 
-def test_a_package_excluded_from_the_uv_workspace_does_not_use_its_lockfile(tmp_path: Path) -> None:
-    """A package the workspace excludes isn't a member, so the root lockfile isn't its lockfile."""
+@pytest.mark.parametrize(
+    'project',
+    [
+        pytest.param('packages/legacy', id='excluded'),
+        pytest.param('tools/script', id='not-in-members'),
+        pytest.param('packages/app/demo', id='nested-below-a-member'),
+    ],
+)
+def test_a_project_that_is_not_a_uv_workspace_member_does_not_use_the_root_lockfile(
+    tmp_path: Path, project: str
+) -> None:
+    """Only a member shares the root lockfile. `*` doesn't match `/`, so a project below a member isn't one."""
     _write_files(
         tmp_path,
         {
-            'pyproject.toml': _WORKSPACE_ROOT,
-            'uv.lock': 'version = 1\n[[package]]\nname = "crawlee"\nversion = "1.11.9"\n',
-            'packages/legacy/pyproject.toml': '[project]\nname = "legacy"\ndependencies = ["crawlee>=0.6.0"]\n',
+            'pyproject.toml': _workspace_root(),
+            'uv.lock': _ROOT_LOCK,
+            'packages/app/pyproject.toml': '[project]\nname = "app"\ndependencies = ["crawlee"]\n',
+            f'{project}/pyproject.toml': '[project]\nname = "other"\ndependencies = ["crawlee==0.6.12"]\n',
         },
     )
 
-    assert detect_project_version(tmp_path / 'packages' / 'legacy').major == 0
+    assert detect_project_version(tmp_path / project).version == '0.6.12'
 
 
 @pytest.mark.parametrize(
