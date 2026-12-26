@@ -6,6 +6,7 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -153,9 +154,48 @@ def _pyproject_declared(path: Path) -> list[_Declared]:
 
 
 def _requirements_txt_declared(path: Path) -> list[_Declared]:
-    """Return the `crawlee` requirements listed in a requirements file, without comments and options."""
-    requirements = [_REQUIREMENTS_LINE_END_RE.split(line, maxsplit=1)[0] for line in _read_text(path).splitlines()]
+    """Return the `crawlee` requirements listed in a requirements file, without comments and options.
+
+    A line that ends with a backslash continues on the next one, as in the `--hash` lines of `uv export` or
+    `pip-compile --generate-hashes`.
+    """
+    text = re.sub(r'\\[ \t]*\r?\n', ' ', _read_text(path))
+    lines = [line.rstrip().removesuffix('\\') for line in text.splitlines()]
+    requirements = [_REQUIREMENTS_LINE_END_RE.split(line, maxsplit=1)[0] for line in lines]
     return _requirements_from_list([requirement for requirement in requirements if requirement.strip()], str(path))
+
+
+def _uv_workspace_root(directory: Path) -> Path | None:
+    """Return the root of the uv workspace that `directory` is a member of, if it is one."""
+    for parent in directory.parents:
+        pyproject = parent / 'pyproject.toml'
+        if not pyproject.is_file():
+            continue
+        try:
+            workspace = _read_toml(pyproject).get('tool', {}).get('uv', {}).get('workspace')
+        except UpgradeError:
+            # A parent outside the project that can't be parsed doesn't decide anything.
+            continue
+        if not isinstance(workspace, dict):
+            continue
+        member = directory.relative_to(parent).as_posix()
+        members = workspace.get('members', [])
+        excluded = workspace.get('exclude', [])
+        if any(fnmatch(member, str(glob)) for glob in members) and not any(
+            fnmatch(member, str(glob)) for glob in excluded
+        ):
+            return parent
+        return None
+    return None
+
+
+def _environment_directories(directory: Path) -> list[Path]:
+    """Return the directories that hold the lockfile and virtual environment of the project in `directory`.
+
+    A uv workspace member shares the lockfile and environment of the workspace root.
+    """
+    root = _uv_workspace_root(directory)
+    return [directory] if root is None else [directory, root]
 
 
 def _locked_versions(directory: Path) -> list[tuple[str, str]]:
@@ -202,13 +242,16 @@ def _version_in(directory: Path) -> ProjectVersion:
     """Return the Crawlee version of the project in `directory`.
 
     A lockfile comes first, then the project's virtual environment, since the declared dependencies often allow
-    several majors or don't name a version. Of the declared dependencies, a pinned version comes before the lower
-    bound of a range.
+    several majors or don't name a version. Both are also looked for in the root of a uv workspace the project is a
+    member of. Of the declared dependencies, a pinned version comes before the lower bound of a range.
     """
-    if locked := _locked_versions(directory):
-        return _single_major(locked, 'locked')
-    if installed := _installed_versions(directory):
-        return _single_major(installed, 'installed')
+    environment_directories = _environment_directories(directory)
+    for environment_directory in environment_directories:
+        if locked := _locked_versions(environment_directory):
+            return _single_major(locked, 'locked')
+    for environment_directory in environment_directories:
+        if installed := _installed_versions(environment_directory):
+            return _single_major(installed, 'installed')
 
     pyproject = directory / 'pyproject.toml'
     declared = _pyproject_declared(pyproject) if pyproject.is_file() else []
@@ -217,11 +260,20 @@ def _version_in(directory: Path) -> ProjectVersion:
     if not declared:
         raise UpgradeError(f'No Crawlee dependency found in {directory}. Run in the project or specify --from <major>.')
 
-    bounds = [(item, *_bounds(item)) for item in declared]
+    # A specifier the CLI can't read only fails the command when no other declaration gives the version.
+    bounds = []
+    unreadable: UpgradeError | None = None
+    for item in declared:
+        try:
+            bounds.append((item, *_bounds(item)))
+        except UpgradeError as exc:
+            unreadable = unreadable or exc
     if pinned := [(exact, item.source) for item, _, exact in bounds if exact is not None]:
         return _single_major(pinned, 'pinned')
 
     lower = [(major, item) for item, major, _ in bounds if major is not None]
+    if not lower and unreadable is not None:
+        raise unreadable
     if not lower:
         raise UpgradeError(
             f'Cannot tell which Crawlee version the project in {directory} uses. Its Crawlee dependency has no '

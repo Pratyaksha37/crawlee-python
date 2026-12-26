@@ -49,16 +49,21 @@ def test_detect_major_from_pyproject_dependencies(tmp_path: Path, dependency: st
     assert detect_project_version(tmp_path).major == expected_major
 
 
-def test_detect_major_from_optional_dependencies_and_groups(tmp_path: Path) -> None:
-    """Optional dependencies and dependency groups count as declared dependencies."""
-    _write_files(
-        tmp_path,
-        {
-            'pyproject.toml': '[project]\nname = "app"\ndependencies = ["httpx"]\n'
-            '[project.optional-dependencies]\nscraping = ["crawlee[parsel]>=1.1"]\n'
-            '[dependency-groups]\ndev = ["crawlee[cli]>=1.3", {include-group = "test"}]\ntest = ["pytest"]\n'
-        },
-    )
+@pytest.mark.parametrize(
+    'section',
+    [
+        pytest.param(
+            '[project.optional-dependencies]\nscraping = ["crawlee[parsel]>=1.1"]\n', id='optional-dependencies'
+        ),
+        pytest.param(
+            '[dependency-groups]\ndev = ["crawlee[cli]>=1.3", {include-group = "test"}]\ntest = ["pytest"]\n',
+            id='dependency-groups',
+        ),
+    ],
+)
+def test_detect_major_from_optional_dependencies_and_groups(tmp_path: Path, section: str) -> None:
+    """Optional dependencies and dependency groups count as declared dependencies, each on its own."""
+    _write_files(tmp_path, {'pyproject.toml': f'[project]\nname = "app"\ndependencies = ["httpx"]\n{section}'})
 
     assert detect_project_version(tmp_path).major == 1
 
@@ -92,6 +97,99 @@ def test_detect_major_from_requirements_in_a_parent_directory(tmp_path: Path) ->
     nested.mkdir(parents=True)
 
     assert detect_project_version(nested).major == 1
+
+
+@pytest.mark.parametrize(
+    'files',
+    [
+        pytest.param(
+            {
+                'requirements.txt': 'crawlee==1.11.9 \\\n    --hash=sha256:aaaa \\\n    --hash=sha256:bbbb\n'
+                'httpx==0.28.1 \\\n    --hash=sha256:cccc\n'
+            },
+            id='hashes',
+        ),
+        pytest.param({'requirements.txt': 'httpx==0.28.1\ncrawlee==1.11.9 \\'}, id='backslash-at-the-end'),
+        pytest.param(
+            {
+                'pyproject.toml': '[project]\nname = "app"\ndependencies = ["crawlee==1.11.9"]\n',
+                'requirements.txt': 'crawlee==1.11.9 \\\n    --hash=sha256:aaaa\n',
+            },
+            id='hashes-next-to-a-pinned-pyproject',
+        ),
+    ],
+)
+def test_detect_version_from_requirements_with_continuations(tmp_path: Path, files: dict[str, str]) -> None:
+    """A requirement continued with a backslash, as in a file with hashes, is read as one line."""
+    _write_files(tmp_path, files)
+
+    assert detect_project_version(tmp_path).version == '1.11.9'
+
+
+def test_an_unreadable_specifier_is_skipped_when_another_pins_the_version(tmp_path: Path) -> None:
+    """A specifier the CLI can't read only fails the command when nothing else gives the version."""
+    _write_files(
+        tmp_path,
+        {
+            'pyproject.toml': '[project]\nname = "app"\ndependencies = ["crawlee==1.11.9"]\n',
+            'requirements.txt': 'crawlee>=one\n',
+        },
+    )
+
+    assert detect_project_version(tmp_path).version == '1.11.9'
+
+    (tmp_path / 'pyproject.toml').unlink()
+    with pytest.raises(UpgradeError, match='Cannot read the Crawlee version from ">=one"'):
+        detect_project_version(tmp_path)
+
+
+_WORKSPACE_ROOT = (
+    '[project]\nname = "root"\n[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/legacy"]\n'
+)
+
+
+@pytest.mark.parametrize(
+    ('dependency', 'environment'),
+    [
+        pytest.param(
+            'crawlee>=0.6.0', {'uv.lock': 'version = 1\n[[package]]\nname = "crawlee"\nversion = "1.11.9"\n'}, id='lock'
+        ),
+        pytest.param(
+            'crawlee', {'.venv/lib/python3.13/site-packages/crawlee-1.11.9.dist-info/METADATA': ''}, id='venv'
+        ),
+    ],
+)
+def test_a_uv_workspace_member_uses_the_lockfile_and_venv_of_the_root(
+    tmp_path: Path, dependency: str, environment: dict[str, str]
+) -> None:
+    """In a uv workspace, the lockfile and the virtual environment are in the workspace root."""
+    _write_files(
+        tmp_path,
+        {
+            'pyproject.toml': _WORKSPACE_ROOT,
+            'packages/app/pyproject.toml': f'[project]\nname = "app"\ndependencies = [{dependency!r}]\n',
+            **environment,
+        },
+    )
+
+    detected = detect_project_version(tmp_path / 'packages' / 'app')
+
+    assert detected.major == 1
+    assert detected.version == '1.11.9'
+
+
+def test_a_package_excluded_from_the_uv_workspace_does_not_use_its_lockfile(tmp_path: Path) -> None:
+    """A package the workspace excludes isn't a member, so the root lockfile isn't its lockfile."""
+    _write_files(
+        tmp_path,
+        {
+            'pyproject.toml': _WORKSPACE_ROOT,
+            'uv.lock': 'version = 1\n[[package]]\nname = "crawlee"\nversion = "1.11.9"\n',
+            'packages/legacy/pyproject.toml': '[project]\nname = "legacy"\ndependencies = ["crawlee>=0.6.0"]\n',
+        },
+    )
+
+    assert detect_project_version(tmp_path / 'packages' / 'legacy').major == 0
 
 
 @pytest.mark.parametrize(
